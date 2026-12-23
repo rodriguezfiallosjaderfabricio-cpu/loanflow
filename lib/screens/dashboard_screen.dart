@@ -176,6 +176,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
     return (totalConInteres - totalAbonado).clamp(0.0, totalConInteres);
   }
 
+  double? _obtenerSaldoActualCobro(Map cobro, Map? cliente) {
+    final double saldoCliente = _calcularSaldoRestanteCliente(cliente);
+    if (saldoCliente > 0) return saldoCliente;
+
+    final dynamic saldoDirecto =
+        cobro['saldoActual'] ?? cobro['saldo_actual'] ?? cobro['saldoRestante'] ?? cobro['saldo_restante'];
+    if (saldoDirecto is num && saldoDirecto.toDouble() > 0) {
+      return saldoDirecto.toDouble();
+    }
+
+    final double cuotaNormal = ((cobro['monto'] ?? 0) as num).toDouble();
+    final String cuotaTexto = (cobro['cuota'] ?? cobro['cuotaNum'] ?? '').toString();
+    final match = RegExp(r'(\d+)\s*/\s*(\d+)').firstMatch(cuotaTexto);
+    if (match != null && cuotaNormal > 0) {
+      final int actual = int.tryParse(match.group(1) ?? '') ?? 0;
+      final int total = int.tryParse(match.group(2) ?? '') ?? 0;
+      if (total > 0 && actual >= 1 && actual <= total) {
+        final int cuotasRestantes = (total - actual + 1).clamp(1, total);
+        return cuotaNormal * cuotasRestantes;
+      }
+    }
+    return null;
+  }
+
   void _mostrarReciboCobro({
     required String nombre,
     required String cedula,
@@ -355,7 +379,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
         (cobro['cuota'] ?? cobro['cuotaNum'] ?? '').toString();
     final double cuotaNormal = ((cobro['monto'] ?? 0) as num).toDouble();
     final clienteAntes = _buscarClientePorCobro(cobro);
-    final double saldoAntes = _calcularSaldoRestanteCliente(clienteAntes);
+    final double? saldoEstimadoAntes = _obtenerSaldoActualCobro(cobro, clienteAntes);
+    final double saldoAntes = saldoEstimadoAntes ?? 0.0;
     final String cedula = (clienteAntes?['cedula'] ?? '').toString().trim();
 
     final montoCtrl = TextEditingController();
@@ -378,6 +403,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
           final int cuotasEquiv = (cuotaNormal > 0 && montoFinal > 0)
               ? (montoFinal / cuotaNormal).round().clamp(1, 999)
               : 1;
+          final double saldoRestanteEstimado = saldoAntes > 0
+              ? (saldoAntes - montoFinal).clamp(0.0, saldoAntes)
+              : 0.0;
 
           return Padding(
             padding: EdgeInsets.only(
@@ -404,6 +432,75 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   style: const TextStyle(
                     fontSize: 13,
                     color: AppColors.textSecondary,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                  decoration: BoxDecoration(
+                    color: AppColors.backgroundLight,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            const Text(
+                              'Saldo actual',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              saldoEstimadoAntes != null
+                                  ? _currencyFormat.format(saldoAntes)
+                                  : 'No disponible',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Container(
+                        width: 1,
+                        height: 28,
+                        color: const Color(0xFFE2E8F0),
+                      ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.end,
+                          children: [
+                            const Text(
+                              'Saldo restante (est.)',
+                              style: TextStyle(
+                                fontSize: 11,
+                                color: AppColors.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              saldoEstimadoAntes != null
+                                  ? _currencyFormat.format(saldoRestanteEstimado)
+                                  : 'No disponible',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                                color: AppColors.primaryEmerald,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
                   ),
                 ),
                 const SizedBox(height: 14),
@@ -490,7 +587,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
                           final double saldoDespues =
                               _calcularSaldoRestanteCliente(clienteDespues);
                           final double saldoRestanteFinal =
-                              clienteDespues != null
+                              clienteDespues != null && saldoDespues > 0
                                   ? saldoDespues
                                   : (saldoAntes - montoFinal)
                                       .clamp(0.0, double.infinity);
@@ -1074,6 +1171,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       (cobro['cuota'] ?? cobro['cuotaNum'] ?? '').toString();
                   final double monto =
                       ((cobro['monto'] ?? 0) as num).toDouble();
+                  final cliente = _buscarClientePorCobro(cobro);
+                  final double? saldoActual =
+                      _obtenerSaldoActualCobro(cobro, cliente);
 
                   return Card(
                     child: Padding(
@@ -1111,7 +1211,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                   ),
                                 ),
                                 const SizedBox(height: 4),
-                                Row(
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     Container(
                                       padding: const EdgeInsets.symmetric(
@@ -1131,7 +1234,6 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                         ),
                                       ),
                                     ),
-                                    const SizedBox(width: 8),
                                     Text(
                                       cuotaTexto,
                                       style: TextStyle(
@@ -1145,6 +1247,17 @@ class _DashboardScreenState extends State<DashboardScreen> {
                                       ),
                                     ),
                                   ],
+                                ),
+                                const SizedBox(height: 5),
+                                Text(
+                                  saldoActual != null
+                                      ? 'Saldo actual: ${_currencyFormat.format(saldoActual)}'
+                                      : 'Saldo actual: No disponible',
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: AppColors.darkNavy,
+                                  ),
                                 ),
                               ],
                             ),
