@@ -12,7 +12,15 @@ class CarteraService extends ChangeNotifier {
 
   static const String baseUrl =
       'https://2ml73fguse1phikzujrrlcv6.5.222.119.202.sslip.io';
+
+  /// Asignar en MaterialApp para mostrar los errores en pantalla:
+  /// scaffoldMessengerKey: CarteraService.messengerKey
+  static final GlobalKey<ScaffoldMessengerState> messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
+
+  // Se conservan por si alguna pantalla los usa
   static const int maxUsuariosRegistro = 2;
+  int totalUsuariosRegistrados = 0;
 
   CarteraService._internal() {
     cargarSesion().then((_) => cargarTodoDesdeServidor());
@@ -20,80 +28,134 @@ class CarteraService extends ChangeNotifier {
   }
 
   // Sesión persistente
+  String? _token;
   int? usuarioId;
   String nombreUsuario = '';
   String correoUsuario = '';
   String rolUsuario = '';
-  bool get tieneSesionActiva => rolUsuario.isNotEmpty;
+  bool get tieneSesionActiva => _token != null && rolUsuario.isNotEmpty;
+  bool get esSoporte => rolUsuario == 'Soporte';
+
+  /// Solo para soporte: cartera que se está revisando.
+  int? carteraObservada;
 
   // Control de registro
   bool registroHabilitado = false;
-  int totalUsuariosRegistrados = 0;
 
   Map<String, String> _headers({bool jsonBody = true}) {
-    final headers = <String, String>{};
-    if (jsonBody) {
-      headers['Content-Type'] = 'application/json';
+    return {
+      if (jsonBody) 'Content-Type': 'application/json',
+      if (_token != null) 'Authorization': 'Bearer $_token',
+    };
+  }
+
+  void _mostrarError(String mensaje) {
+    messengerKey.currentState
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(mensaje)));
+  }
+
+  String _detalle(List<int> bytes, String porDefecto) {
+    try {
+      final data = jsonDecode(utf8.decode(bytes));
+      if (data is Map && data['detail'] is String) return data['detail'];
+    } catch (_) {}
+    return porDefecto;
+  }
+
+  /// Revisa la respuesta. Devuelve true si la operación salió bien.
+  Future<bool> _revisar(int status, List<int> bytes) async {
+    if (status >= 200 && status < 300) return true;
+    if (status == 401) {
+      await cerrarSesion();
+      _mostrarError('Tu sesión venció. Inicia sesión de nuevo.');
+    } else {
+      _mostrarError(_detalle(bytes, 'Error del servidor ($status)'));
     }
-    if (usuarioId != null) {
-      headers['X-User-Id'] = usuarioId.toString();
+    return false;
+  }
+
+  /// Ejecuta una operación y luego recarga los datos.
+  Future<bool> _enviar(Future<http.Response> Function() peticion) async {
+    try {
+      final resp = await peticion();
+      final ok = await _revisar(resp.statusCode, resp.bodyBytes);
+      if (ok) await cargarTodoDesdeServidor();
+      return ok;
+    } catch (e) {
+      debugPrint('Error conectando con LoanFlow API: $e');
+      _mostrarError('No se pudo conectar con el servidor');
+      return false;
     }
-    return headers;
   }
 
   Future<void> cargarSesion() async {
     try {
       final prefs = await SharedPreferences.getInstance();
-      usuarioId = prefs.getInt('lf_user_id');
-      nombreUsuario = prefs.getString('lf_nombre') ?? '';
-      correoUsuario = prefs.getString('lf_correo') ?? '';
-      rolUsuario = prefs.getString('lf_rol') ?? '';
+      _token = prefs.getString('lf_token');
+      // Las sesiones antiguas no tienen token: hay que iniciar sesión otra vez
+      if (_token != null) {
+        usuarioId = prefs.getInt('lf_user_id');
+        nombreUsuario = prefs.getString('lf_nombre') ?? '';
+        correoUsuario = prefs.getString('lf_correo') ?? '';
+        rolUsuario = prefs.getString('lf_rol') ?? '';
+      }
       notifyListeners();
     } catch (_) {}
   }
 
   Future<void> guardarSesion({
     int? id,
+    String? token,
     required String nombre,
     required String rol,
     required String correo,
   }) async {
-    if (id != null) {
-      usuarioId = id;
-    }
+    if (id != null) usuarioId = id;
+    if (token != null) _token = token;
     nombreUsuario = nombre;
     rolUsuario = rol;
     correoUsuario = correo;
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
-      if (usuarioId != null) {
-        await prefs.setInt('lf_user_id', usuarioId!);
-      }
+      if (usuarioId != null) await prefs.setInt('lf_user_id', usuarioId!);
+      if (_token != null) await prefs.setString('lf_token', _token!);
       await prefs.setString('lf_nombre', nombre);
       await prefs.setString('lf_rol', rol);
       await prefs.setString('lf_correo', correo);
     } catch (_) {}
   }
 
-  Future<void> cerrarSesion() async {
-    usuarioId = null;
-    nombreUsuario = '';
-    rolUsuario = '';
-    correoUsuario = '';
+  void _limpiarDatos() {
     sistemaCerrado = false;
     horaCierreReal = null;
     clientes = [];
     cobrosHoy = [];
     historialCierres = [];
     colaboradores = [];
+  }
+
+  Future<void> cerrarSesion() async {
+    _token = null;
+    usuarioId = null;
+    carteraObservada = null;
+    nombreUsuario = '';
+    rolUsuario = '';
+    correoUsuario = '';
+    _limpiarDatos();
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.remove('lf_user_id');
-      await prefs.remove('lf_nombre');
-      await prefs.remove('lf_rol');
-      await prefs.remove('lf_correo');
+      for (final clave in [
+        'lf_token',
+        'lf_user_id',
+        'lf_nombre',
+        'lf_rol',
+        'lf_correo'
+      ]) {
+        await prefs.remove(clave);
+      }
     } catch (_) {}
   }
 
@@ -108,90 +170,73 @@ class CarteraService extends ChangeNotifier {
   List<dynamic> colaboradores = [];
 
   Uri _uriEstadoCompleto() {
-    if (usuarioId != null) {
-      return Uri.parse('$baseUrl/estado-completo?usuario_id=$usuarioId');
-    }
-    return Uri.parse('$baseUrl/estado-completo');
+    final filtro =
+        carteraObservada != null ? '?usuario_id=$carteraObservada' : '';
+    return Uri.parse('$baseUrl/estado-completo$filtro');
+  }
+
+  /// Solo soporte: cambia la cartera que se muestra (null = ninguna).
+  Future<void> verCartera(int? id) async {
+    if (!esSoporte) return;
+    carteraObservada = id;
+    _limpiarDatos();
+    notifyListeners();
+    await cargarTodoDesdeServidor();
   }
 
   Future<void> cargarTodoDesdeServidor() async {
+    if (_token == null) {
+      await verificarRegistroHabilitado();
+      return;
+    }
     try {
       final resp = await http.get(
         _uriEstadoCompleto(),
         headers: _headers(jsonBody: false),
       );
-      if (resp.statusCode == 200) {
-        final data =
-            jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
+      if (!await _revisar(resp.statusCode, resp.bodyBytes)) return;
 
-        final config = (data['config'] as Map<String, dynamic>?) ?? {};
-        sistemaCerrado = config['sistemaCerrado'] == true;
-        horaCierreReal = config['horaCierreReal']?.toString();
+      final data =
+          jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
 
-        final horaStr = (config['horaCierre'] ?? '21:30').toString();
-        final partes = horaStr.split(':');
-        if (partes.length == 2) {
-          horaCierreProgramada = TimeOfDay(
-            hour: int.tryParse(partes[0]) ?? 21,
-            minute: int.tryParse(partes[1]) ?? 30,
-          );
-        }
+      final config = (data['config'] as Map<String, dynamic>?) ?? {};
+      sistemaCerrado = config['sistemaCerrado'] == true;
+      horaCierreReal = config['horaCierreReal']?.toString();
 
-        clientes = List<dynamic>.from((data['clientes'] as List?) ?? []);
-        cobrosHoy = List<dynamic>.from((data['cobrosHoy'] as List?) ?? []);
-        historialCierres =
-            List<dynamic>.from((data['historialCierres'] as List?) ?? []);
-        colaboradores =
-            List<dynamic>.from((data['colaboradores'] as List?) ?? []);
-
-        if (data.containsKey('totalUsuarios')) {
-          totalUsuariosRegistrados =
-              ((data['totalUsuarios'] ?? 0) as num).toInt();
-        } else {
-          totalUsuariosRegistrados = colaboradores.length;
-        }
-
-        if (data.containsKey('registroHabilitado')) {
-          registroHabilitado = data['registroHabilitado'] == true;
-        } else {
-          registroHabilitado = totalUsuariosRegistrados < maxUsuariosRegistro;
-        }
-
-        notifyListeners();
+      final partes = (config['horaCierre'] ?? '21:30').toString().split(':');
+      if (partes.length == 2) {
+        horaCierreProgramada = TimeOfDay(
+          hour: int.tryParse(partes[0]) ?? 21,
+          minute: int.tryParse(partes[1]) ?? 30,
+        );
       }
+
+      clientes = List<dynamic>.from((data['clientes'] as List?) ?? []);
+      cobrosHoy = List<dynamic>.from((data['cobrosHoy'] as List?) ?? []);
+      historialCierres =
+          List<dynamic>.from((data['historialCierres'] as List?) ?? []);
+      colaboradores =
+          List<dynamic>.from((data['colaboradores'] as List?) ?? []);
+      totalUsuariosRegistrados = colaboradores.length;
+      notifyListeners();
     } catch (e) {
       debugPrint('Error conectando con LoanFlow API: $e');
+      _mostrarError('No se pudo conectar con el servidor');
     }
   }
 
   Future<bool> verificarRegistroHabilitado() async {
+    var habilitado = false;
     try {
-      final resp = await http.get(
-        _uriEstadoCompleto(),
-        headers: _headers(jsonBody: false),
-      );
+      final resp =
+          await http.get(Uri.parse('$baseUrl/auth/registro-habilitado'));
       if (resp.statusCode == 200) {
-        final data =
-            jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
-        final List<dynamic> cols =
-            List<dynamic>.from((data['colaboradores'] as List?) ?? []);
-        final int total = data.containsKey('totalUsuarios')
-            ? ((data['totalUsuarios'] ?? 0) as num).toInt()
-            : cols.length;
-        totalUsuariosRegistrados = total;
-
-        final bool habilitado = data.containsKey('registroHabilitado')
-            ? data['registroHabilitado'] == true
-            : total < maxUsuariosRegistro;
-
-        registroHabilitado = habilitado;
-        notifyListeners();
-        return habilitado;
+        habilitado = jsonDecode(resp.body)['registroHabilitado'] == true;
       }
     } catch (_) {}
-    registroHabilitado = false;
+    registroHabilitado = habilitado;
     notifyListeners();
-    return false;
+    return habilitado;
   }
 
   Future<Map<String, dynamic>> registrarUsuario({
@@ -202,7 +247,7 @@ class CarteraService extends ChangeNotifier {
     try {
       final resp = await http.post(
         Uri.parse('$baseUrl/auth/registro'),
-        headers: _headers(),
+        headers: {'Content-Type': 'application/json'},
         body: jsonEncode({
           'nombre': nombre,
           'correo': correo,
@@ -212,16 +257,30 @@ class CarteraService extends ChangeNotifier {
       final data =
           jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       if (resp.statusCode == 200) {
-        await cargarTodoDesdeServidor();
+        // El primer usuario (administrador) entra directamente
+        if (data['token'] != null) await _abrirSesion(data, correo);
+        await verificarRegistroHabilitado();
         return {'ok': true, ...data};
       }
       return {
         'ok': false,
-        'mensaje': data['detail'] ?? 'Error al registrar cuenta',
+        'mensaje': _detalle(resp.bodyBytes, 'Error al registrar cuenta'),
       };
     } catch (_) {
       return {'ok': false, 'mensaje': 'No se pudo conectar con el servidor'};
     }
+  }
+
+  Future<void> _abrirSesion(Map<String, dynamic> data, String correo) async {
+    carteraObservada = null;
+    await guardarSesion(
+      id: int.tryParse(data['id'].toString()),
+      token: data['token']?.toString(),
+      nombre: (data['nombre'] ?? '').toString(),
+      rol: (data['rol'] ?? '').toString(),
+      correo: (data['correo'] ?? correo).toString(),
+    );
+    await cargarTodoDesdeServidor();
   }
 
   Future<Map<String, dynamic>> iniciarSesion({
@@ -231,31 +290,18 @@ class CarteraService extends ChangeNotifier {
     try {
       final resp = await http.post(
         Uri.parse('$baseUrl/auth/login'),
-        headers: _headers(),
-        body: jsonEncode({
-          'correo': correo,
-          'password': password,
-        }),
+        headers: {'Content-Type': 'application/json'},
+        body: jsonEncode({'correo': correo, 'password': password}),
       );
       final data =
           jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       if (resp.statusCode == 200) {
-        final dynamic rawId = data['id'];
-        final int? parsedId = rawId is int
-            ? rawId
-            : (rawId != null ? int.tryParse(rawId.toString()) : null);
-        await guardarSesion(
-          id: parsedId,
-          nombre: (data['nombre'] ?? '').toString(),
-          rol: (data['rol'] ?? '').toString(),
-          correo: (data['correo'] ?? correo).toString(),
-        );
-        await cargarTodoDesdeServidor();
+        await _abrirSesion(data, correo);
         return {'ok': true, ...data};
       }
       return {
         'ok': false,
-        'mensaje': data['detail'] ?? 'Credenciales incorrectas',
+        'mensaje': _detalle(resp.bodyBytes, 'Credenciales incorrectas'),
       };
     } catch (_) {
       return {'ok': false, 'mensaje': 'No se pudo conectar con el servidor'};
@@ -263,20 +309,17 @@ class CarteraService extends ChangeNotifier {
   }
 
   Future<void> cambiarEstadoColaborador(int id, bool activo) async {
-    try {
-      await http.put(
-        Uri.parse('$baseUrl/colaboradores/$id/estado'),
-        headers: _headers(),
-        body: jsonEncode({'activo': activo}),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.put(
+          Uri.parse('$baseUrl/colaboradores/$id/estado'),
+          headers: _headers(),
+          body: jsonEncode({'activo': activo}),
+        ));
   }
 
   void _iniciarVigilanciaCierre() {
     _timerCierre?.cancel();
     _timerCierre = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (sistemaCerrado || !tieneSesionActiva) return;
+      if (sistemaCerrado || !tieneSesionActiva || esSoporte) return;
       final ahora = DateTime.now();
       final limiteHoy = DateTime(
         ahora.year,
@@ -285,7 +328,7 @@ class CarteraService extends ChangeNotifier {
         horaCierreProgramada.hour,
         horaCierreProgramada.minute,
       );
-      if (ahora.isAfter(limiteHoy) || ahora.isAtSameMomentAs(limiteHoy)) {
+      if (!ahora.isBefore(limiteHoy)) {
         ejecutarCierreDelDia(motivo: 'Cierre automático programado');
       }
     });
@@ -296,42 +339,28 @@ class CarteraService extends ChangeNotifier {
     notifyListeners();
     final horaFormateada =
         '${nuevaHora.hour.toString().padLeft(2, '0')}:${nuevaHora.minute.toString().padLeft(2, '0')}';
-    try {
-      await http.put(
-        Uri.parse('$baseUrl/configuracion'),
-        headers: _headers(),
-        body: jsonEncode({'horaCierre': horaFormateada}),
-      );
-    } catch (_) {}
+    await _enviar(() => http.put(
+          Uri.parse('$baseUrl/configuracion'),
+          headers: _headers(),
+          body: jsonEncode({'horaCierre': horaFormateada}),
+        ));
   }
 
   Future<void> reabrirJornada() async {
-    sistemaCerrado = false;
-    horaCierreReal = null;
-    notifyListeners();
-    try {
-      await http.put(
-        Uri.parse('$baseUrl/configuracion'),
-        headers: _headers(),
-        body: jsonEncode({'sistemaCerrado': false}),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.put(
+          Uri.parse('$baseUrl/configuracion'),
+          headers: _headers(),
+          body: jsonEncode({'sistemaCerrado': false}),
+        ));
   }
 
   Future<void> ejecutarCierreDelDia(
       {String motivo = 'Cierre manual por Administrador'}) async {
-    try {
-      await http.post(
-        Uri.parse('$baseUrl/cierres'),
-        headers: _headers(),
-        body: jsonEncode({
-          'motivo': motivo,
-          if (usuarioId != null) 'usuarioId': usuarioId,
-        }),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.post(
+          Uri.parse('$baseUrl/cierres'),
+          headers: _headers(),
+          body: jsonEncode({'motivo': motivo}),
+        ));
   }
 
   Map<String, dynamic>? obtenerCierrePorFecha(DateTime fecha) {
@@ -382,8 +411,8 @@ class CarteraService extends ChangeNotifier {
 
       final String frecuencia = (c['frecuencia'] ?? 'Semanal').toString();
       final int intervalo = _intervaloDiasFrecuencia(frecuencia);
-      final double totalPagar = montoActivo * (1 + (interes / 100));
-      final double valorCuota = totalPagar / cuotasTotales;
+      final double valorCuota =
+          montoActivo * (1 + (interes / 100)) / cuotasTotales;
 
       final dynamic rawProximo = c['fechaProximoCobro'] ??
           c['fecha_proximo_cobro'] ??
@@ -392,45 +421,30 @@ class CarteraService extends ChangeNotifier {
       final DateTime? fechaProximo =
           rawProximo != null ? DateTime.tryParse(rawProximo.toString()) : null;
 
-      if (fechaProximo != null) {
-        final DateTime proximoNormalizado = _normalizarFecha(fechaProximo);
-        for (int numCuota = cuotasPagadas + 1;
-            numCuota <= cuotasTotales;
-            numCuota++) {
-          final int pasos = numCuota - (cuotasPagadas + 1);
-          final DateTime fechaCuota =
-              proximoNormalizado.add(Duration(days: intervalo * pasos));
-          if (_normalizarFecha(fechaCuota) == fechaObjetivo) {
-            resultado.add({
-              'nombre': (c['nombre'] ?? 'Cliente').toString(),
-              'frecuencia': frecuencia,
-              'cuotaTexto': 'Cuota #\$numCuota/\$cuotasTotales',
-              'monto': valorCuota,
-            });
-          }
-        }
-        continue;
-      }
-
       final dynamic rawFecha = c['fechaInicio'] ??
           c['fechaDesembolso'] ??
           c['fecha_inicio'] ??
           c['created_at'];
-      final DateTime? fechaBase =
+      final DateTime? fechaInicio =
           rawFecha != null ? DateTime.tryParse(rawFecha.toString()) : null;
-      if (fechaBase == null) continue;
 
-      final DateTime baseNormalizada = _normalizarFecha(fechaBase);
+      final base = fechaProximo ?? fechaInicio;
+      if (base == null) continue;
+      final baseNormalizada = _normalizarFecha(base);
+
       for (int numCuota = cuotasPagadas + 1;
           numCuota <= cuotasTotales;
           numCuota++) {
-        final DateTime fechaCuota =
-            baseNormalizada.add(Duration(days: intervalo * numCuota));
+        final int pasos = fechaProximo != null
+            ? numCuota - (cuotasPagadas + 1)
+            : numCuota;
+        final fechaCuota =
+            baseNormalizada.add(Duration(days: intervalo * pasos));
         if (_normalizarFecha(fechaCuota) == fechaObjetivo) {
           resultado.add({
             'nombre': (c['nombre'] ?? 'Cliente').toString(),
             'frecuencia': frecuencia,
-            'cuotaTexto': 'Cuota #\$numCuota/\$cuotasTotales',
+            'cuotaTexto': 'Cuota #$numCuota/$cuotasTotales',
             'monto': valorCuota,
           });
         }
@@ -462,20 +476,16 @@ class CarteraService extends ChangeNotifier {
     required String telefono,
     required String direccion,
   }) async {
-    try {
-      await http.post(
-        Uri.parse('$baseUrl/clientes'),
-        headers: _headers(),
-        body: jsonEncode({
-          'nombre': nombre,
-          'cedula': cedula,
-          'telefono': telefono,
-          'direccion': direccion,
-          if (usuarioId != null) 'usuarioId': usuarioId,
-        }),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.post(
+          Uri.parse('$baseUrl/clientes'),
+          headers: _headers(),
+          body: jsonEncode({
+            'nombre': nombre,
+            'cedula': cedula,
+            'telefono': telefono,
+            'direccion': direccion,
+          }),
+        ));
   }
 
   Future<void> registrarNuevoPrestamo({
@@ -491,30 +501,22 @@ class CarteraService extends ChangeNotifier {
       (c) => c is Map && c['nombre'] == nombreCliente,
       orElse: () => {'id': 0},
     );
-    final DateTime fechaCobro = _normalizarFecha(
-      fechaProximoCobro ?? DateTime.now(),
-    );
-    final String fechaIso = DateFormat('yyyy-MM-dd').format(fechaCobro);
+    final String fechaIso = DateFormat('yyyy-MM-dd')
+        .format(_normalizarFecha(fechaProximoCobro ?? DateTime.now()));
 
-    try {
-      await http.post(
-        Uri.parse('$baseUrl/prestamos'),
-        headers: _headers(),
-        body: jsonEncode({
-          'clienteId': cliente['id'] ?? 0,
-          'nombreCliente': nombreCliente,
-          'monto': monto,
-          'interes': interes,
-          'frecuencia': frecuencia,
-          'numeroCuotas': numeroCuotas,
-          'cuotasPagadas': cuotasPagadas,
-          'fechaProximoCobro': fechaIso,
-          'fecha_proximo_cobro': fechaIso,
-          if (usuarioId != null) 'usuarioId': usuarioId,
-        }),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.post(
+          Uri.parse('$baseUrl/prestamos'),
+          headers: _headers(),
+          body: jsonEncode({
+            'clienteId': cliente['id'] ?? 0,
+            'monto': monto,
+            'interes': interes,
+            'frecuencia': frecuencia,
+            'numeroCuotas': numeroCuotas,
+            'cuotasPagadas': cuotasPagadas,
+            'fechaProximoCobro': fechaIso,
+          }),
+        ));
   }
 
   Future<void> registrarCobroHoy(
@@ -524,44 +526,35 @@ class CarteraService extends ChangeNotifier {
     if (sistemaCerrado || index < 0 || index >= cobrosHoy.length) return;
     final cobroId = cobrosHoy[index]['id'];
     if (cobroId == null) return;
-    try {
-      await http.post(
-        Uri.parse('$baseUrl/cobros/$cobroId/pagar'),
-        headers: _headers(),
-        body: jsonEncode(
-          montoPersonalizado != null && montoPersonalizado > 0
-              ? {'monto': montoPersonalizado}
-              : {},
-        ),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.post(
+          Uri.parse('$baseUrl/cobros/$cobroId/pagar'),
+          headers: _headers(),
+          body: jsonEncode(
+            montoPersonalizado != null && montoPersonalizado > 0
+                ? {'monto': montoPersonalizado}
+                : {},
+          ),
+        ));
   }
 
   Future<void> revertirCobroHoy(int index) async {
     if (sistemaCerrado || index < 0 || index >= cobrosHoy.length) return;
     final cobroId = cobrosHoy[index]['id'];
     if (cobroId == null) return;
-    try {
-      await http.post(
-        Uri.parse('$baseUrl/cobros/$cobroId/revertir'),
-        headers: _headers(jsonBody: false),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.post(
+          Uri.parse('$baseUrl/cobros/$cobroId/revertir'),
+          headers: _headers(jsonBody: false),
+        ));
   }
 
   Future<void> registrarAbonoCliente(Map cliente) async {
     if (sistemaCerrado) return;
     final clienteId = cliente['id'];
     if (clienteId == null) return;
-    try {
-      await http.post(
-        Uri.parse('$baseUrl/clientes/$clienteId/abonar'),
-        headers: _headers(jsonBody: false),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.post(
+          Uri.parse('$baseUrl/clientes/$clienteId/abonar'),
+          headers: _headers(jsonBody: false),
+        ));
   }
 
   Future<void> editarClienteCompleto({
@@ -581,54 +574,47 @@ class CarteraService extends ChangeNotifier {
     final clienteId = cliente['id'];
     if (clienteId == null) return;
 
-    try {
-      await http.put(
-        Uri.parse('$baseUrl/clientes/$clienteId'),
-        headers: _headers(),
-        body: jsonEncode({
-          'nombre': nombre,
-          'cedula': cedula,
-          'telefono': telefono,
-          'direccion': direccion,
-          'estado': estado,
-          'frecuencia': frecuencia,
-          'montoActivo': montoActivo,
-          'interes': interes,
-          'cuotasTotales': cuotasTotales,
-          'cuotasPagadas': cuotasPagadas,
-        }),
-      );
+    final ok = await _enviar(() => http.put(
+          Uri.parse('$baseUrl/clientes/$clienteId'),
+          headers: _headers(),
+          body: jsonEncode({
+            'nombre': nombre,
+            'cedula': cedula,
+            'telefono': telefono,
+            'direccion': direccion,
+            'estado': estado,
+            'frecuencia': frecuencia,
+            'montoActivo': montoActivo,
+            'interes': interes,
+            'cuotasTotales': cuotasTotales,
+            'cuotasPagadas': cuotasPagadas,
+          }),
+        ));
 
-      if (fotoBytes != null && fotoBytes is Uint8List) {
-        cliente['fotoBytes'] = fotoBytes;
+    if (ok && fotoBytes is Uint8List) {
+      cliente['fotoBytes'] = fotoBytes;
+      await _enviar(() async {
         final request = http.MultipartRequest(
           'POST',
           Uri.parse('$baseUrl/clientes/$clienteId/foto'),
         );
-        if (usuarioId != null) {
-          request.headers['X-User-Id'] = usuarioId.toString();
-        }
+        request.headers.addAll(_headers(jsonBody: false));
         request.files.add(
           http.MultipartFile.fromBytes(
             'file',
             fotoBytes,
-            filename: 'perfil_\$clienteId.jpg',
+            filename: 'perfil_$clienteId.jpg',
           ),
         );
-        await request.send();
-      }
-
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+        return http.Response.fromStream(await request.send());
+      });
+    }
   }
 
   Future<void> eliminarCliente(int clienteId) async {
-    try {
-      await http.delete(
-        Uri.parse('$baseUrl/clientes/$clienteId'),
-        headers: _headers(jsonBody: false),
-      );
-      await cargarTodoDesdeServidor();
-    } catch (_) {}
+    await _enviar(() => http.delete(
+          Uri.parse('$baseUrl/clientes/$clienteId'),
+          headers: _headers(jsonBody: false),
+        ));
   }
 }

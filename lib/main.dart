@@ -14,19 +14,56 @@ void main() async {
   runApp(const LoanFlowApp());
 }
 
-class LoanFlowApp extends StatelessWidget {
+class LoanFlowApp extends StatefulWidget {
   const LoanFlowApp({super.key});
 
   @override
+  State<LoanFlowApp> createState() => _LoanFlowAppState();
+}
+
+class _LoanFlowAppState extends State<LoanFlowApp> {
+  final _cartera = CarteraService();
+  final _navigatorKey = GlobalKey<NavigatorState>();
+  late bool _habiaSesion;
+  late final Widget _inicio;
+
+  @override
+  void initState() {
+    super.initState();
+    _habiaSesion = _cartera.tieneSesionActiva;
+    _inicio = _habiaSesion
+        ? MainLayout(userRole: _cartera.rolUsuario)
+        : const LoginScreen();
+    _cartera.addListener(_revisarSesion);
+  }
+
+  @override
+  void dispose() {
+    _cartera.removeListener(_revisarSesion);
+    super.dispose();
+  }
+
+  // Si la sesión se cierra o vence, vuelve al login desde cualquier pantalla
+  void _revisarSesion() {
+    final haySesion = _cartera.tieneSesionActiva;
+    if (_habiaSesion && !haySesion) {
+      _navigatorKey.currentState?.pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const LoginScreen()),
+        (_) => false,
+      );
+    }
+    _habiaSesion = haySesion;
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final cartera = CarteraService();
     return MaterialApp(
       title: 'LoanFlow',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
-      home: cartera.tieneSesionActiva
-          ? MainLayout(userRole: cartera.rolUsuario)
-          : const LoginScreen(),
+      navigatorKey: _navigatorKey,
+      scaffoldMessengerKey: CarteraService.messengerKey,
+      home: _inicio,
     );
   }
 }
