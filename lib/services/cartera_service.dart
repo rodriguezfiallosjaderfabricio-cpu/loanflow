@@ -15,23 +15,36 @@ class CarteraService extends ChangeNotifier {
   static const int maxUsuariosRegistro = 2;
 
   CarteraService._internal() {
-    cargarTodoDesdeServidor();
+    cargarSesion().then((_) => cargarTodoDesdeServidor());
     _iniciarVigilanciaCierre();
   }
 
   // Sesión persistente
+  int? usuarioId;
   String nombreUsuario = '';
   String correoUsuario = '';
   String rolUsuario = '';
   bool get tieneSesionActiva => rolUsuario.isNotEmpty;
 
-  // Control de registro (límite de 2 administradores inicialmente)
+  // Control de registro
   bool registroHabilitado = false;
   int totalUsuariosRegistrados = 0;
+
+  Map<String, String> _headers({bool jsonBody = true}) {
+    final headers = <String, String>{};
+    if (jsonBody) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (usuarioId != null) {
+      headers['X-User-Id'] = usuarioId.toString();
+    }
+    return headers;
+  }
 
   Future<void> cargarSesion() async {
     try {
       final prefs = await SharedPreferences.getInstance();
+      usuarioId = prefs.getInt('lf_user_id');
       nombreUsuario = prefs.getString('lf_nombre') ?? '';
       correoUsuario = prefs.getString('lf_correo') ?? '';
       rolUsuario = prefs.getString('lf_rol') ?? '';
@@ -40,16 +53,23 @@ class CarteraService extends ChangeNotifier {
   }
 
   Future<void> guardarSesion({
+    int? id,
     required String nombre,
     required String rol,
     required String correo,
   }) async {
+    if (id != null) {
+      usuarioId = id;
+    }
     nombreUsuario = nombre;
     rolUsuario = rol;
     correoUsuario = correo;
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (usuarioId != null) {
+        await prefs.setInt('lf_user_id', usuarioId!);
+      }
       await prefs.setString('lf_nombre', nombre);
       await prefs.setString('lf_rol', rol);
       await prefs.setString('lf_correo', correo);
@@ -57,12 +77,20 @@ class CarteraService extends ChangeNotifier {
   }
 
   Future<void> cerrarSesion() async {
+    usuarioId = null;
     nombreUsuario = '';
     rolUsuario = '';
     correoUsuario = '';
+    sistemaCerrado = false;
+    horaCierreReal = null;
+    clientes = [];
+    cobrosHoy = [];
+    historialCierres = [];
+    colaboradores = [];
     notifyListeners();
     try {
       final prefs = await SharedPreferences.getInstance();
+      await prefs.remove('lf_user_id');
       await prefs.remove('lf_nombre');
       await prefs.remove('lf_rol');
       await prefs.remove('lf_correo');
@@ -79,9 +107,19 @@ class CarteraService extends ChangeNotifier {
   List<dynamic> historialCierres = [];
   List<dynamic> colaboradores = [];
 
+  Uri _uriEstadoCompleto() {
+    if (usuarioId != null) {
+      return Uri.parse('$baseUrl/estado-completo?usuario_id=$usuarioId');
+    }
+    return Uri.parse('$baseUrl/estado-completo');
+  }
+
   Future<void> cargarTodoDesdeServidor() async {
     try {
-      final resp = await http.get(Uri.parse('$baseUrl/estado-completo'));
+      final resp = await http.get(
+        _uriEstadoCompleto(),
+        headers: _headers(jsonBody: false),
+      );
       if (resp.statusCode == 200) {
         final data =
             jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
@@ -128,7 +166,10 @@ class CarteraService extends ChangeNotifier {
 
   Future<bool> verificarRegistroHabilitado() async {
     try {
-      final resp = await http.get(Uri.parse('$baseUrl/estado-completo'));
+      final resp = await http.get(
+        _uriEstadoCompleto(),
+        headers: _headers(jsonBody: false),
+      );
       if (resp.statusCode == 200) {
         final data =
             jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
@@ -158,23 +199,14 @@ class CarteraService extends ChangeNotifier {
     required String correo,
     required String password,
   }) async {
-    if (!registroHabilitado && totalUsuariosRegistrados >= maxUsuariosRegistro) {
-      return {
-        'ok': false,
-        'mensaje':
-            'El registro está cerrado. Ya se alcanzó el límite de $maxUsuariosRegistro administradores.',
-      };
-    }
-
     try {
       final resp = await http.post(
         Uri.parse('$baseUrl/auth/registro'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({
           'nombre': nombre,
           'correo': correo,
           'password': password,
-          'rol': 'admin',
         }),
       );
       final data =
@@ -199,7 +231,7 @@ class CarteraService extends ChangeNotifier {
     try {
       final resp = await http.post(
         Uri.parse('$baseUrl/auth/login'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({
           'correo': correo,
           'password': password,
@@ -208,6 +240,16 @@ class CarteraService extends ChangeNotifier {
       final data =
           jsonDecode(utf8.decode(resp.bodyBytes)) as Map<String, dynamic>;
       if (resp.statusCode == 200) {
+        final dynamic rawId = data['id'];
+        final int? parsedId = rawId is int
+            ? rawId
+            : (rawId != null ? int.tryParse(rawId.toString()) : null);
+        await guardarSesion(
+          id: parsedId,
+          nombre: (data['nombre'] ?? '').toString(),
+          rol: (data['rol'] ?? '').toString(),
+          correo: (data['correo'] ?? correo).toString(),
+        );
         await cargarTodoDesdeServidor();
         return {'ok': true, ...data};
       }
@@ -224,7 +266,7 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.put(
         Uri.parse('$baseUrl/colaboradores/$id/estado'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({'activo': activo}),
       );
       await cargarTodoDesdeServidor();
@@ -234,7 +276,7 @@ class CarteraService extends ChangeNotifier {
   void _iniciarVigilanciaCierre() {
     _timerCierre?.cancel();
     _timerCierre = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (sistemaCerrado) return;
+      if (sistemaCerrado || !tieneSesionActiva) return;
       final ahora = DateTime.now();
       final limiteHoy = DateTime(
         ahora.year,
@@ -257,7 +299,7 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.put(
         Uri.parse('$baseUrl/configuracion'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({'horaCierre': horaFormateada}),
       );
     } catch (_) {}
@@ -270,7 +312,7 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.put(
         Uri.parse('$baseUrl/configuracion'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({'sistemaCerrado': false}),
       );
       await cargarTodoDesdeServidor();
@@ -282,8 +324,11 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.post(
         Uri.parse('$baseUrl/cierres'),
-        headers: {'Content-Type': 'application/json'},
-        body: jsonEncode({'motivo': motivo}),
+        headers: _headers(),
+        body: jsonEncode({
+          'motivo': motivo,
+          if (usuarioId != null) 'usuarioId': usuarioId,
+        }),
       );
       await cargarTodoDesdeServidor();
     } catch (_) {}
@@ -359,7 +404,7 @@ class CarteraService extends ChangeNotifier {
             resultado.add({
               'nombre': (c['nombre'] ?? 'Cliente').toString(),
               'frecuencia': frecuencia,
-              'cuotaTexto': 'Cuota #$numCuota/$cuotasTotales',
+              'cuotaTexto': 'Cuota #\$numCuota/\$cuotasTotales',
               'monto': valorCuota,
             });
           }
@@ -385,7 +430,7 @@ class CarteraService extends ChangeNotifier {
           resultado.add({
             'nombre': (c['nombre'] ?? 'Cliente').toString(),
             'frecuencia': frecuencia,
-            'cuotaTexto': 'Cuota #$numCuota/$cuotasTotales',
+            'cuotaTexto': 'Cuota #\$numCuota/\$cuotasTotales',
             'monto': valorCuota,
           });
         }
@@ -420,12 +465,13 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.post(
         Uri.parse('$baseUrl/clientes'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({
           'nombre': nombre,
           'cedula': cedula,
           'telefono': telefono,
           'direccion': direccion,
+          if (usuarioId != null) 'usuarioId': usuarioId,
         }),
       );
       await cargarTodoDesdeServidor();
@@ -453,7 +499,7 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.post(
         Uri.parse('$baseUrl/prestamos'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({
           'clienteId': cliente['id'] ?? 0,
           'nombreCliente': nombreCliente,
@@ -464,6 +510,7 @@ class CarteraService extends ChangeNotifier {
           'cuotasPagadas': cuotasPagadas,
           'fechaProximoCobro': fechaIso,
           'fecha_proximo_cobro': fechaIso,
+          if (usuarioId != null) 'usuarioId': usuarioId,
         }),
       );
       await cargarTodoDesdeServidor();
@@ -480,7 +527,7 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.post(
         Uri.parse('$baseUrl/cobros/$cobroId/pagar'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode(
           montoPersonalizado != null && montoPersonalizado > 0
               ? {'monto': montoPersonalizado}
@@ -496,7 +543,10 @@ class CarteraService extends ChangeNotifier {
     final cobroId = cobrosHoy[index]['id'];
     if (cobroId == null) return;
     try {
-      await http.post(Uri.parse('$baseUrl/cobros/$cobroId/revertir'));
+      await http.post(
+        Uri.parse('$baseUrl/cobros/$cobroId/revertir'),
+        headers: _headers(jsonBody: false),
+      );
       await cargarTodoDesdeServidor();
     } catch (_) {}
   }
@@ -506,7 +556,10 @@ class CarteraService extends ChangeNotifier {
     final clienteId = cliente['id'];
     if (clienteId == null) return;
     try {
-      await http.post(Uri.parse('$baseUrl/clientes/$clienteId/abonar'));
+      await http.post(
+        Uri.parse('$baseUrl/clientes/$clienteId/abonar'),
+        headers: _headers(jsonBody: false),
+      );
       await cargarTodoDesdeServidor();
     } catch (_) {}
   }
@@ -531,7 +584,7 @@ class CarteraService extends ChangeNotifier {
     try {
       await http.put(
         Uri.parse('$baseUrl/clientes/$clienteId'),
-        headers: {'Content-Type': 'application/json'},
+        headers: _headers(),
         body: jsonEncode({
           'nombre': nombre,
           'cedula': cedula,
@@ -552,11 +605,14 @@ class CarteraService extends ChangeNotifier {
           'POST',
           Uri.parse('$baseUrl/clientes/$clienteId/foto'),
         );
+        if (usuarioId != null) {
+          request.headers['X-User-Id'] = usuarioId.toString();
+        }
         request.files.add(
           http.MultipartFile.fromBytes(
             'file',
             fotoBytes,
-            filename: 'perfil_$clienteId.jpg',
+            filename: 'perfil_\$clienteId.jpg',
           ),
         );
         await request.send();
@@ -568,7 +624,10 @@ class CarteraService extends ChangeNotifier {
 
   Future<void> eliminarCliente(int clienteId) async {
     try {
-      await http.delete(Uri.parse('$baseUrl/clientes/$clienteId'));
+      await http.delete(
+        Uri.parse('$baseUrl/clientes/$clienteId'),
+        headers: _headers(jsonBody: false),
+      );
       await cargarTodoDesdeServidor();
     } catch (_) {}
   }
