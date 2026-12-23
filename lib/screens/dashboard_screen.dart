@@ -16,6 +16,7 @@ class DashboardScreen extends StatefulWidget {
 class _DashboardScreenState extends State<DashboardScreen> {
   final _currencyFormat = NumberFormat.currency(symbol: 'C\$ ', decimalDigits: 2);
   final _cartera = CarteraService();
+  bool _mostrarConInteres = false;
 
   @override
   void initState() {
@@ -555,6 +556,26 @@ class _DashboardScreenState extends State<DashboardScreen> {
   @override
   Widget build(BuildContext context) {
     final double capitalEnCalle = _cartera.capitalEnCalle;
+    double totalConInteres = 0.0;
+    double interesTotal = 0.0;
+
+    for (final c in _cartera.clientes) {
+      final double montoActivo = ((c['montoActivo'] ?? 0) as num).toDouble();
+      if (montoActivo <= 0) continue;
+      final double interes = ((c['interes'] ?? 20.0) as num).toDouble();
+      final double totalCliente = montoActivo * (1 + interes / 100);
+      totalConInteres += totalCliente;
+      interesTotal += (totalCliente - montoActivo);
+    }
+
+    if (totalConInteres <= 0 && capitalEnCalle > 0) {
+      totalConInteres = capitalEnCalle * 1.20;
+      interesTotal = totalConInteres - capitalEnCalle;
+    }
+
+    final double porcentajeInteres =
+        capitalEnCalle > 0 ? (interesTotal / capitalEnCalle) * 100 : 0.0;
+
     double cobradoHoy = 0.0;
     double totalHoy = 0.0;
     int pendientesCount = 0;
@@ -687,54 +708,146 @@ class _DashboardScreenState extends State<DashboardScreen> {
                   Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      const Text(
-                        'CAPITAL ACTIVO EN LA CALLE',
-                        style: TextStyle(
-                          color: Colors.white70,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 0.8,
-                        ),
-                      ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                        decoration: BoxDecoration(
-                          color: (_cartera.sistemaCerrado
-                                  ? AppColors.statusDanger
-                                  : AppColors.primaryEmerald)
-                              .withValues(alpha: 0.22),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
+                      Expanded(
                         child: Text(
-                          _cartera.sistemaCerrado ? 'Jornada Cerrada' : 'Cartera Activa',
-                          style: TextStyle(
-                            color: _cartera.sistemaCerrado
-                                ? const Color(0xFFFCA5A5)
-                                : AppColors.statusSuccess,
+                          _mostrarConInteres
+                              ? 'TOTAL EN CALLE CON INTERÉS'
+                              : 'CAPITAL ACTIVO EN LA CALLE',
+                          style: const TextStyle(
+                            color: Colors.white70,
                             fontSize: 11,
                             fontWeight: FontWeight.w600,
+                            letterSpacing: 0.8,
                           ),
                         ),
+                      ),
+                      const SizedBox(width: 8),
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          InkWell(
+                            borderRadius: BorderRadius.circular(20),
+                            onTap: () => setState(
+                              () => _mostrarConInteres = !_mostrarConInteres,
+                            ),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 10, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(20),
+                                border: Border.all(
+                                  color: Colors.white.withValues(alpha: 0.25),
+                                ),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    _mostrarConInteres
+                                        ? Icons.account_balance_wallet_outlined
+                                        : Icons.percent_rounded,
+                                    size: 13,
+                                    color: Colors.white,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    _mostrarConInteres
+                                        ? 'Ver capital'
+                                        : 'Ver con interés',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 11,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 10, vertical: 4),
+                            decoration: BoxDecoration(
+                              color: (_cartera.sistemaCerrado
+                                      ? AppColors.statusDanger
+                                      : AppColors.primaryEmerald)
+                                  .withValues(alpha: 0.22),
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                            child: Text(
+                              _cartera.sistemaCerrado
+                                  ? 'Jornada Cerrada'
+                                  : 'Cartera Activa',
+                              style: TextStyle(
+                                color: _cartera.sistemaCerrado
+                                    ? const Color(0xFFFCA5A5)
+                                    : AppColors.statusSuccess,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    _currencyFormat.format(capitalEnCalle),
+                    _currencyFormat.format(
+                      _mostrarConInteres ? totalConInteres : capitalEnCalle,
+                    ),
                     style: const TextStyle(
                       color: Colors.white,
                       fontSize: 30,
                       fontWeight: FontWeight.bold,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  const Text(
-                    'Total prestado activo en toda la cartera',
-                    style: TextStyle(
-                      color: Colors.white54,
-                      fontSize: 11,
+                  const SizedBox(height: 6),
+                  if (_mostrarConInteres)
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.08),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.14),
+                        ),
+                      ),
+                      child: Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
+                        children: [
+                          Text(
+                            'Capital: ${_currencyFormat.format(capitalEnCalle)}',
+                            style: const TextStyle(
+                              color: Colors.white70,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w500,
+                            ),
+                          ),
+                          Text(
+                            'Interés: ${_currencyFormat.format(interesTotal)} (${porcentajeInteres.toStringAsFixed(1)}%)',
+                            style: const TextStyle(
+                              color: AppColors.statusSuccess,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  else
+                    const Text(
+                      'Total prestado activo en toda la cartera',
+                      style: TextStyle(
+                        color: Colors.white54,
+                        fontSize: 11,
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),
