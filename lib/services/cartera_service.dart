@@ -316,21 +316,11 @@ class CarteraService extends ChangeNotifier {
         ));
   }
 
+  // El servidor cierra y reabre la jornada; la app solo actualiza lo que muestra
   void _iniciarVigilanciaCierre() {
     _timerCierre?.cancel();
-    _timerCierre = Timer.periodic(const Duration(seconds: 20), (_) {
-      if (sistemaCerrado || !tieneSesionActiva || esSoporte) return;
-      final ahora = DateTime.now();
-      final limiteHoy = DateTime(
-        ahora.year,
-        ahora.month,
-        ahora.day,
-        horaCierreProgramada.hour,
-        horaCierreProgramada.minute,
-      );
-      if (!ahora.isBefore(limiteHoy)) {
-        ejecutarCierreDelDia(motivo: 'Cierre automático programado');
-      }
+    _timerCierre = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (tieneSesionActiva) cargarTodoDesdeServidor();
     });
   }
 
