@@ -29,27 +29,6 @@ class _PerfilScreenState extends State<PerfilScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _seleccionarHoraCierre() async {
-    final seleccionada = await showTimePicker(
-      context: context,
-      initialTime: _cartera.horaCierreProgramada,
-    );
-    if (seleccionada != null) {
-      _cartera.actualizarHoraCierre(seleccionada);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              'Cierre automático programado a las ${seleccionada.format(context)}',
-            ),
-            backgroundColor: AppColors.primaryEmerald,
-            behavior: SnackBarBehavior.floating,
-          ),
-        );
-      }
-    }
-  }
-
   void _confirmarCierreManual() {
     showDialog(
       context: context,
@@ -142,12 +121,8 @@ class _PerfilScreenState extends State<PerfilScreen> {
                   color: AppColors.darkNavy),
               title: const Text('Hora límite de cierre automático'),
               subtitle: Text(
-                'Programado: ${_cartera.horaCierreProgramada.format(context)}',
+                '11:59 PM • Reabre a las 12:00 AM',
                 style: const TextStyle(fontWeight: FontWeight.w600),
-              ),
-              trailing: OutlinedButton(
-                onPressed: _seleccionarHoraCierre,
-                child: const Text('Cambiar Hora'),
               ),
             ),
             const SizedBox(height: 10),
